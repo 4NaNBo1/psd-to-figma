@@ -1880,16 +1880,17 @@ function readGradientFromEffect(go: any): GradientOverlayInfo | null {
   };
 }
 
-function getEnabledGradientOverlay(layer: Layer): GradientOverlayInfo | null {
-  if (!layer.effects || layer.effects.disabled) return null;
+function getEnabledGradientOverlays(layer: Layer): GradientOverlayInfo[] {
+  if (!layer.effects || layer.effects.disabled) return [];
   const overlays = (layer.effects as any).gradientOverlay;
-  if (!Array.isArray(overlays)) return null;
+  if (!Array.isArray(overlays)) return [];
+  const result: GradientOverlayInfo[] = [];
   for (const go of overlays) {
     if (!go.enabled) continue;
     const info = readGradientFromEffect(go);
-    if (info) return info;
+    if (info) result.push(info);
   }
-  return null;
+  return result;
 }
 
 function interpolateGradientColor(stops: GradientStop[], t: number): { r: number; g: number; b: number } {
@@ -2525,7 +2526,8 @@ interface LayerEffectBundle {
   strokes: LayerEffectStroke[];
   fillOpacity: number;
   solidFill: ColorOverlayInfo | null;
-  gradientOverlay: GradientOverlayInfo | null;
+  /** PSD effects 数组顺序：首个元素在视觉最上层。 */
+  gradientOverlays: GradientOverlayInfo[];
   patternOverlay: PatternOverlayInfo | null;
   bevel: BevelInfo | null;
   satin: SatinInfo | null;
@@ -2536,7 +2538,7 @@ interface LayerEffectBundle {
 }
 
 function hasAnyEffect(b: LayerEffectBundle): boolean {
-  return b.strokes.length > 0 || b.fillOpacity < 1 || !!b.solidFill || !!b.gradientOverlay ||
+  return b.strokes.length > 0 || b.fillOpacity < 1 || !!b.solidFill || b.gradientOverlays.length > 0 ||
     !!b.patternOverlay || !!b.bevel || !!b.satin || b.dropShadows.length > 0 ||
     b.innerShadows.length > 0 || !!b.outerGlow || !!b.innerGlow;
 }
@@ -2549,7 +2551,7 @@ function hasAnyEffect(b: LayerEffectBundle): boolean {
  */
 function isPatternOnlyLayer(b: LayerEffectBundle, patternOverlayMeta: PatternOverlayMeta | null): boolean {
   if (!patternOverlayMeta) return false;
-  return b.strokes.length === 0 && !b.solidFill && !b.gradientOverlay && !b.bevel && !b.satin &&
+  return b.strokes.length === 0 && !b.solidFill && b.gradientOverlays.length === 0 && !b.bevel && !b.satin &&
     b.dropShadows.length === 0 && b.innerShadows.length === 0 && !b.outerGlow && !b.innerGlow;
 }
 
@@ -2642,7 +2644,7 @@ function canNativizeLayer(
   }
 
   // color / gradient overlay：混合模式 normal + 像素填满 bbox（否则矩形色块盖透明区，难点 2）
-  const hasOverlay = !!bundle.solidFill || !!bundle.gradientOverlay;
+  const hasOverlay = !!bundle.solidFill || bundle.gradientOverlays.length > 0;
   if (hasOverlay) {
     if (Array.isArray(fx.solidFill)) {
       for (const sf of fx.solidFill) {
@@ -2655,7 +2657,7 @@ function canNativizeLayer(
       }
     }
     // 渐变 overlay 仅支持 linear（与 builder/平台 GRADIENT_LINEAR 对齐）
-    if (bundle.gradientOverlay && bundle.gradientOverlay.style !== 'linear') return false;
+    if (bundle.gradientOverlays.some(g => g.style !== 'linear')) return false;
     if (opaqueCoverageRatio(imageData) < OVERLAY_NATIVIZE_MIN_COVERAGE) return false;
   }
 
@@ -2677,8 +2679,10 @@ function convertOverlaysToFills(bundle: LayerEffectBundle): SerializedFill[] {
       color: { r: sf.r / 255, g: sf.g / 255, b: sf.b / 255, a: sf.opacity },
     });
   }
-  if (bundle.gradientOverlay && bundle.gradientOverlay.style === 'linear') {
-    const go = bundle.gradientOverlay;
+  // PSD effects 数组首个 gradient overlay 在视觉最上层；fills 靠后的在上层，故倒序压入。
+  for (let i = bundle.gradientOverlays.length - 1; i >= 0; i--) {
+    const go = bundle.gradientOverlays[i];
+    if (go.style !== 'linear') continue;
     const gradient: SerializedGradientOverlay = {
       type: 'linear',
       angle: go.angle,
@@ -2928,8 +2932,9 @@ async function compositeLayerEffects(
       blendMode: patternApplyBlend,
     });
   }
-  if (effects.gradientOverlay) {
-    applyGradientOverlayToPixels(srcPixels, srcW, srcH, effects.gradientOverlay);
+  // PSD effects 数组首个 gradient overlay 在视觉最上层；后画的覆盖先画的，故倒序应用。
+  for (let gi = effects.gradientOverlays.length - 1; gi >= 0; gi--) {
+    applyGradientOverlayToPixels(srcPixels, srcW, srcH, effects.gradientOverlays[gi]);
   }
   if (effects.solidFill) {
     applyColorOverlayToPixels(srcPixels, srcW, srcH, effects.solidFill);
@@ -2986,8 +2991,7 @@ async function compositeLayerEffects(
   // 当存在不透明的 overlay 覆盖整层时，可见 RGB 完全来自 overlay，alpha 应保持原图 alpha
   // 而非乘以 fillOpacity，否则 fillOpacity=0 会把 overlay 也一起消除（典型：fillOpacity=0 + patternOverlay）。
   const hasFullCoverageOverlay = !!(effects.solidFill && effects.solidFill.opacity >= 1) ||
-    !!(effects.gradientOverlay && effects.gradientOverlay.opacity >= 1 &&
-      effects.gradientOverlay.opacityStops.every(s => s.opacity >= 1)) ||
+    effects.gradientOverlays.some(g => g.opacity >= 1 && g.opacityStops.every(s => s.opacity >= 1)) ||
     !!(effects.patternOverlay && effects.patternOverlay.opacity >= 1) ||
     !!(patternOverlayMeta && resolvedPattern && patternOverlayMeta.opacity >= 1);
   for (let y = 0; y < srcH; y++) {
@@ -3604,7 +3608,7 @@ async function serializeLayer(
     }
 
     const textHasStroke = getEnabledStrokes(layer).length > 0;
-    const textHasGradOverlay = !!getEnabledGradientOverlay(layer);
+    const textHasGradOverlay = getEnabledGradientOverlays(layer).length > 0;
     logger.info(`Layer "${layer.name}": text (stroke=${textHasStroke}, gradient=${textHasGradOverlay}), font="${layer.text.style?.font?.name ?? 'unknown'}"`);
   }
 
@@ -3614,7 +3618,7 @@ async function serializeLayer(
     strokes: getEnabledStrokes(layer),
     fillOpacity: layerFillOpacity,
     solidFill: getEnabledSolidFill(layer),
-    gradientOverlay: getEnabledGradientOverlay(layer),
+    gradientOverlays: getEnabledGradientOverlays(layer),
     patternOverlay: null,
     bevel: getEnabledBevel(layer),
     satin: getEnabledSatin(layer),
@@ -3822,6 +3826,9 @@ async function serializeLayer(
         serialized.rawEffectsData = serializeRawPsdEffects(layer, layerFillOpacity);
         serialized.strokes = [];
         serialized.effects = [];
+        // 烘焙像素已包含 vectorFill 与全部 effects；清掉 vectorFill 生成的 overlayFills，避免重复叠色。
+        // rawPsdVectorData 仍保留，供导出还原矢量 Fill/Stroke。
+        serialized.overlayFills = undefined;
         // P1 纯 pattern：保存「烤 pattern 之前」的原始像素，供导出端还原可编辑 patternOverlay。
         if (isPatternOnlyLayer(effectBundle, patternOverlayMeta)) {
           serialized.rawPsdPrePatternImage = uint8ArrayToBase64(await imageDataToPng(effectiveImageData));
@@ -3918,6 +3925,9 @@ async function serializeLayer(
         serialized.rawEffectsData = serializeRawPsdEffects(layer, layerFillOpacity);
         serialized.strokes = [];
         serialized.effects = [];
+        // 烘焙像素已包含 vectorFill 与全部 effects；清掉 vectorFill 生成的 overlayFills，避免重复叠色。
+        // rawPsdVectorData 仍保留，供导出还原矢量 Fill/Stroke。
+        serialized.overlayFills = undefined;
         // P1 纯 pattern：保存「烤 pattern 之前」的原始像素，供导出端还原可编辑 patternOverlay。
         if (isPatternOnlyLayer(effectBundle, patternOverlayMeta)) {
           serialized.rawPsdPrePatternImage = uint8ArrayToBase64(await imageDataToPng(effectiveCanvasData));
