@@ -4,7 +4,7 @@
 
 [使用说明](#使用说明) · [导出 PSD](#导出-psd) · [配合 9-Slice 插件](#配合-9-slice-插件) · [开发说明](#开发说明) · [更新历史](#更新历史)
 
-当前版本：`v1.6.9`
+当前版本：`v1.6.10`
 
 ## 功能特性
 
@@ -168,6 +168,10 @@ npm run watch      # 监听文件变化
 > 插件采用 IR（中间表示）架构：`parser → IR → platform renderer` 用于导入，`node-serializer → psd-builder` 用于导出。新增设计平台只需在 `src/platform/` 下实现 `PlatformRenderer` 接口。
 
 ## 更新历史
+
+### v1.6.10
+
+- 修复 PSD 导入合成时多条渐变叠加（gradient overlay）被丢弃的问题，组图层 union 合成路径同步使用 `gradientOverlays` 列表。
 
 ### v1.6.9
 
