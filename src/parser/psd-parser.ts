@@ -3295,7 +3295,7 @@ async function compositeGroupEffectsIntoUnionOverlay(
 ): Promise<boolean> {
   if (!hasAnyEffect(effectBundle)) return false;
   // Color/Gradient/Pattern Overlay 作用于组内像素本身，增量反解不可靠；这类组退回旧的逐子层近似。
-  if (effectBundle.solidFill || effectBundle.gradientOverlay || effectBundle.patternOverlay || patternOverlayMeta) {
+  if (effectBundle.solidFill || effectBundle.gradientOverlays.length > 0 || effectBundle.patternOverlay || patternOverlayMeta) {
     return false;
   }
 
